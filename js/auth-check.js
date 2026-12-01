@@ -805,8 +805,8 @@ async function salvarConfigLojaMaster() {
     const cnpj = document.getElementById('cfgCnpj').value.trim();
     const tel = document.getElementById('cfgTelefone').value.trim();
     const endereco = document.getElementById('cfgEndereco').value.trim();
-    const termoGarantia = document.getElementById('cfgTermoGarantia') ? document.getElementById('cfgTermoGarantia').value : '';
-    const termoTroca = document.getElementById('cfgTermoTroca') ? document.getElementById('cfgTermoTroca').value : '';
+    const termoGarantia = document.getElementById('cfgTermoGarantia') ? document.getElementById('cfgTermoGarantia').value.trim() : '';
+    const termoTroca = document.getElementById('cfgTermoTroca') ? document.getElementById('cfgTermoTroca').value.trim() : '';
     
     const updateData = {
         nome_fantasia: nome,
@@ -819,24 +819,40 @@ async function salvarConfigLojaMaster() {
     };
     
     try {
-        const { error: errConfig } = await client
+        const lojaId = usuario.loja_id;
+        if (!lojaId) {
+            throw new Error('Loja do usuário não identificada na sessão.');
+        }
+
+        const { data: updatedConfig, error: errConfig } = await client
             .from('config_loja')
             .update(updateData)
-            .eq('loja_id', usuario.loja_id);
-            
+            .eq('loja_id', lojaId)
+            .select();
+
         if (errConfig) throw errConfig;
-        
+
+        let savedConfig = Array.isArray(updatedConfig) ? updatedConfig[0] : updatedConfig;
+        if (!savedConfig) {
+            const { data: insertedConfig, error: errInsertConfig } = await client
+                .from('config_loja')
+                .insert([{ loja_id: lojaId, ...updateData }])
+                .select();
+            if (errInsertConfig) throw errInsertConfig;
+            savedConfig = Array.isArray(insertedConfig) ? insertedConfig[0] : insertedConfig;
+        }
+
         const { error: errLoja } = await client
             .from('lojas')
             .update({ nome: nome })
-            .eq('id', usuario.loja_id);
-            
+            .eq('id', lojaId);
+
         if (errLoja) throw errLoja;
-        
+
         usuario.loja_nome = nome;
         usuario.config_loja = {
             ...(usuario.config_loja || {}),
-            ...updateData
+            ...(savedConfig || updateData)
         };
         sessionStorage.setItem('usuario', JSON.stringify(usuario));
         

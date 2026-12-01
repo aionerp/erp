@@ -1,7 +1,73 @@
 
 // js/saidas.js — PDV Sistema de Estoque (versão completa corrigida)
 
-document.addEventListener('DOMContentLoaded', () => {
+function escapeHtmlComprovante(str) {
+    if (str === null || str === undefined) return '';
+    if (typeof window !== 'undefined' && window.Security && typeof window.Security.sanitizeHtml === 'function') {
+        return window.Security.sanitizeHtml(str);
+    }
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function resolverConfigLojaComprovante({ dbConfig = null, configLojaCache = null, sessionConfigLoja = null } = {}) {
+    const temDados = (obj) => Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+    if (temDados(dbConfig)) {
+        return {
+            ...(temDados(sessionConfigLoja) ? sessionConfigLoja : {}),
+            ...(temDados(configLojaCache) ? configLojaCache : {}),
+            ...dbConfig
+        };
+    }
+    if (temDados(configLojaCache)) {
+        return {
+            ...(temDados(sessionConfigLoja) ? sessionConfigLoja : {}),
+            ...configLojaCache
+        };
+    }
+    return temDados(sessionConfigLoja) ? { ...sessionConfigLoja } : {};
+}
+
+function renderizarTermosComprovanteHtml(loja) {
+    const termoGarantia = typeof loja?.termo_garantia === 'string' ? loja.termo_garantia.trim() : '';
+    const termoTroca = typeof loja?.termo_troca === 'string' ? loja.termo_troca.trim() : '';
+
+    if (!termoGarantia && !termoTroca) {
+        return '';
+    }
+
+    const blocos = [];
+    if (termoGarantia) {
+        blocos.push(`
+                        <p style="margin:4px 0;font-weight:bold;text-align:center;">GARANTIA DOS PRODUTOS</p>
+                        <div style="white-space: pre-wrap; margin-top: 4px;">${escapeHtmlComprovante(termoGarantia)}</div>`);
+    }
+    if (termoTroca) {
+        blocos.push(`
+                        <p style="margin:4px 0;font-weight:bold;text-align:center;">POLÍTICA DE TROCAS</p>
+                        <div style="white-space: pre-wrap; text-align: justify; margin-top: 4px;">${escapeHtmlComprovante(termoTroca)}</div>`);
+    }
+
+    return `
+                    <!-- TERMOS DE GARANTIA E TROCAS -->
+                    <div style="border-top:1px solid #000;padding-top:10px;font-size:13px;line-height:1.4;text-align:left;">
+                        ${blocos.join('\n                        <br>')}
+                    </div>`;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        escapeHtmlComprovante,
+        resolverConfigLojaComprovante,
+        renderizarTermosComprovanteHtml
+    };
+}
+
+if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
 
     // =====================================================
     // FUNÇÕES AUXILIARES
@@ -219,10 +285,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     .from('clientes')
                     .select('*')
                     .order('nome'),
-                supabaseClient
-                    .from('config_loja')
-                    .select('*')
-                    .limit(1),
+                (() => {
+                    let q = supabaseClient
+                        .from('config_loja')
+                        .select('*');
+                    if (usuario?.loja_id) {
+                        q = q.eq('loja_id', usuario.loja_id);
+                    }
+                    return q.limit(1);
+                })(),
                 supabaseClient
                     .from('saidas')
                     .select('*, clientes(nome)')
@@ -249,6 +320,12 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             clientes   = clientesRes.data  || [];
             configLoja = configRes.data?.[0] || {};
+            if (configRes.data?.[0] && usuario) {
+                usuario.config_loja = { ...(usuario.config_loja || {}), ...configRes.data[0] };
+                try {
+                    sessionStorage.setItem('usuario', JSON.stringify(usuario));
+                } catch (e) {}
+            }
             categorias = (categoriasRes && categoriasRes.data) || [];
             
             // Carregar colaboradores de forma tolerante a falhas (só ativos)
@@ -3263,8 +3340,42 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
+            let usuarioAtual = usuario;
+            try {
+                const uSession = JSON.parse(sessionStorage.getItem('usuario'));
+                if (uSession) usuarioAtual = uSession;
+            } catch (e) {}
+
+            let dbConfigLoja = null;
+            const targetLojaId = venda?.loja_id || usuarioAtual?.loja_id;
+            try {
+                let cfgQuery = supabaseClient.from('config_loja').select('*');
+                if (targetLojaId) {
+                    cfgQuery = cfgQuery.eq('loja_id', targetLojaId);
+                }
+                const { data: cfgData } = await cfgQuery.maybeSingle();
+                if (cfgData) {
+                    dbConfigLoja = cfgData;
+                    if (!venda?.loja_id || String(venda.loja_id) === String(usuarioAtual?.loja_id)) {
+                        configLoja = cfgData;
+                        if (usuarioAtual) {
+                            usuarioAtual.config_loja = { ...(usuarioAtual.config_loja || {}), ...cfgData };
+                            try {
+                                sessionStorage.setItem('usuario', JSON.stringify(usuarioAtual));
+                            } catch (e) {}
+                        }
+                    }
+                }
+            } catch (e) {
+                console.warn('Erro ao atualizar config_loja para o comprovante:', e);
+            }
+
             const cliente = venda?.clientes || {};
-            const loja = (typeof configLoja !== 'undefined' && configLoja) ? configLoja : (usuario?.config_loja || {});
+            const loja = resolverConfigLojaComprovante({
+                dbConfig: dbConfigLoja,
+                configLojaCache: configLoja,
+                sessionConfigLoja: usuarioAtual?.config_loja
+            });
             const isDevolucao = Number(venda?.total) < 0;
             const originalSubtotal = (itens || []).reduce((s, i) => s + (Math.abs(i.quantidade) * (i.valor_unitario || 0)), 0);
             const descontoProdutos = (itens || []).reduce((s, i) => s + ((Math.abs(i.quantidade) * (i.valor_unitario || 0)) - Math.abs(i.subtotal || 0)), 0);
@@ -3292,7 +3403,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     <!-- CABEÇALHO -->
                     <div style="text-align:center;line-height:1.4;">
-                        <h2 style="margin:0;font-size:19px;font-weight:bold;text-transform:uppercase;">${loja.nome_fantasia || loja.nome || usuario.loja_nome || 'Aion ERP'}</h2>
+                        <h2 style="margin:0;font-size:19px;font-weight:bold;text-transform:uppercase;">${escapeHtmlComprovante(loja.nome_fantasia || loja.nome || usuarioAtual?.loja_nome || 'Aion ERP')}</h2>
                         <div style="margin:4px 0;font-size:15px;font-weight:bold;letter-spacing:-1px;">====================================</div>
                         ${(loja.endereco) ? `<p style="margin:2px 0;font-size:15px;">${loja.endereco}${loja.numero ? ', ' + loja.numero : ''}</p>` : ''}
                         ${(loja.telefone) ? `<p style="margin:2px 0;font-size:15px;">Telefone: ${loja.telefone}</p>` : ''}
@@ -3448,39 +3559,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         </div>` : ''}
                     </div>
 
-                    <!-- TERMOS DE GARANTIA E TROCAS -->
-                    <div style="border-top:1px solid #000;padding-top:10px;font-size:13px;line-height:1.4;text-align:left;">
-                        <p style="margin:4px 0;font-weight:bold;text-align:center;">GARANTIA DOS PRODUTOS</p>
-                        ${((loja && loja.termo_garantia) || (usuario.config_loja && usuario.config_loja.termo_garantia)) ? `
-                            <div style="white-space: pre-wrap; margin-top: 4px;">${loja?.termo_garantia || usuario.config_loja?.termo_garantia}</div>
-                        ` : `
-                            <br>
-                            <p style="margin:2px 0;font-weight:bold;">1 ANO PARA:</p>
-                            <p style="margin:1px 0;">SANSUNG</p>
-                            <p style="margin:1px 0;">APPLE</p>
-                            <p style="margin:1px 0;">ACER</p>
-                            <p style="margin:1px 0;">LENOVO</p>
-                            <p style="margin:1px 0;">DELL</p>
-                            <p style="margin:1px 0;">HP</p>
-                            <br>
-                            <p style="margin:2px 0;font-weight:bold;">3 MESES PARA:</p>
-                            <p style="margin:1px 0;">XIONI</p>
-                            <br>
-                            <p style="margin:2px 0;font-weight:bold;">1 ANO PARA:</p>
-                            <p style="margin:1px 0;">MOTOROLA</p>
-                        `}
-                        
-                        <br>
-                        <p style="margin:4px 0;font-weight:bold;text-align:center;">POLITICA DE TROCAS</p>
-                        ${((loja && loja.termo_troca) || (usuario.config_loja && usuario.config_loja.termo_troca)) ? `
-                            <div style="white-space: pre-wrap; text-align: justify; margin-top: 4px;">${loja?.termo_troca || usuario.config_loja?.termo_troca}</div>
-                        ` : `
-                            <br>
-                            <p style="margin:2px 0;text-align:justify;">O prazo de troca dos produtos é de 7 dias úteis para qualquer defeito funcional, após esse prazo, procure um posto autorizado do fabricante, norma que se aplica aos produtos APPLE, SANSUNG, DELL, ACER, LENOVO, HP, LG, MOTOROLA</p>
-                            <br>
-                            <p style="margin:2px 0;font-weight:bold;text-align:center;">OBS: NÃO EFETUAMOS TROCA POR INSATISFAÇÃO</p>
-                        `}
-                    </div>
+                    ${renderizarTermosComprovanteHtml(loja)}
 
                 </div>`;;
 
