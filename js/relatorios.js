@@ -85,9 +85,23 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelector('.sidebar').classList.toggle('open');
     });
     
-    // Data padrão
-    const hoje = new Date().toISOString().split('T')[0];
-    document.getElementById('movimentoData').value = hoje;
+    // Data padrão (horário de Brasília para evitar virada antecipada em UTC)
+    const hoje = (() => {
+        try {
+            const parts = new Date().toLocaleDateString('pt-BR', {
+                timeZone: 'America/Sao_Paulo',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).split('/');
+            return `${parts[2]}-${parts[1]}-${parts[0]}`;
+        } catch (e) {
+            return new Date().toISOString().split('T')[0];
+        }
+    })();
+    if (document.getElementById('movimentoDataInicio')) document.getElementById('movimentoDataInicio').value = hoje;
+    if (document.getElementById('movimentoDataFim')) document.getElementById('movimentoDataFim').value = hoje;
+    if (document.getElementById('movimentoData')) document.getElementById('movimentoData').value = hoje;
 
     const trintaDiasAtras = new Date();
     trintaDiasAtras.setDate(trintaDiasAtras.getDate() - 30);
@@ -421,10 +435,28 @@ async function carregarDashboard() {
 // MOVIMENTO DIÁRIO
 // =====================================================
 
+function formatarPeriodoMovimentoTexto(dataInicio, dataFim) {
+    if (!dataInicio && !dataFim) return '';
+    if (!dataFim || dataInicio === dataFim) {
+        return `Data: ${formatarDataISO(dataInicio || dataFim)}`;
+    }
+    return `Período: ${formatarDataISO(dataInicio)} até ${formatarDataISO(dataFim)}`;
+}
+
 async function carregarMovimentoDiario() {
-    const data = document.getElementById('movimentoData').value;
-    if (!data) {
-        mostrarNotificacao('Selecione uma data!', 'warning');
+    let dataInicio = document.getElementById('movimentoDataInicio')?.value || document.getElementById('movimentoData')?.value || '';
+    let dataFim = document.getElementById('movimentoDataFim')?.value || document.getElementById('movimentoData')?.value || '';
+
+    if (dataInicio && !dataFim) dataFim = dataInicio;
+    if (!dataInicio && dataFim) dataInicio = dataFim;
+
+    if (!dataInicio || !dataFim) {
+        mostrarNotificacao('Selecione o período (data inicial e final)!', 'warning');
+        return;
+    }
+
+    if (dataInicio > dataFim) {
+        mostrarNotificacao('A data inicial não pode ser maior que a data final!', 'warning');
         return;
     }
     
@@ -435,16 +467,29 @@ async function carregarMovimentoDiario() {
 
         const usuarioLogado = JSON.parse(sessionStorage.getItem('usuario'));
         const verOutros = temPermissao('saidas', 'ver_vendas_outros');
+        const ehMesmoDia = dataInicio === dataFim;
+        const rotuloPeriodo = ehMesmoDia ? 'do Dia' : 'do Período';
+
+        let qEntradas = supabaseClient
+            .from('entradas')
+            .select(`
+                *,
+                clientes:fornecedor_id(nome)
+            `)
+            .gte('data', dataInicio)
+            .lte('data', dataFim)
+            .order('data', { ascending: false })
+            .order('id', { ascending: false });
 
         let qSaidas = supabaseClient.from('saidas').select(`
             *,
             clientes(nome)
-        `).eq('data', data).eq('cancelado', false);
+        `).gte('data', dataInicio).lte('data', dataFim).eq('cancelado', false).order('data', { ascending: false }).order('id', { ascending: false });
 
         let qFiadoPags = supabaseClient.from('contas_receber_pagamentos').select(`
             *,
             clientes(nome)
-        `).gte('data_pagamento', `${data}T00:00:00`).lte('data_pagamento', `${data}T23:59:59`);
+        `).gte('data_pagamento', `${dataInicio}T00:00:00`).lte('data_pagamento', `${dataFim}T23:59:59`).order('data_pagamento', { ascending: false });
 
         if (!verOutros) {
             qSaidas = qSaidas.eq('usuario_id', usuarioLogado.id);
@@ -458,10 +503,7 @@ async function carregarMovimentoDiario() {
         }
         
         const [entradasRes, saidasRes, pagsRes] = await Promise.all([
-            supabaseClient.from('entradas').select(`
-                *,
-                clientes:fornecedor_id(nome)
-            `).eq('data', data),
+            qEntradas,
             qSaidas,
             qFiadoPags
         ]);
@@ -472,11 +514,18 @@ async function carregarMovimentoDiario() {
         const fiadoPags = (pagsRes.data || []).filter(p => !isRegistroCancelado(p) && p.tipo_operacao !== 'venda_realizada' && p.tipo_operacao !== 'estorno');
         
         // Armazenar para exportação
-        dadosExportacao.movimento = { entradas, saidas, fiadoPags, data };
+        dadosExportacao.movimento = {
+            entradas,
+            saidas,
+            fiadoPags,
+            dataInicio,
+            dataFim,
+            data: ehMesmoDia ? dataInicio : `${dataInicio}_a_${dataFim}`
+        };
         
         const totalEntradas = entradas.reduce((sum, e) => sum + (Number(e.total) || 0), 0);
         
-        // Faturamento do Dia: Saídas não fiadas + Baixas/pagamentos de fiado recebidos no dia
+        // Faturamento: Saídas não fiadas + Baixas/pagamentos de fiado recebidos no período
         const totalSaidasDiretas = saidas
             .filter(s => !ehVendaFiado(s.forma_pagamento))
             .reduce((sum, s) => sum + (Number(s.total) || 0), 0);
@@ -485,47 +534,51 @@ async function carregarMovimentoDiario() {
         const saldo = totalFaturamentoDia - totalEntradas;
         
         let html = `
+            <div style="margin-bottom: 12px; font-size: 13px; color: var(--gray); font-weight: 600;">
+                📅 ${escapeHtml(formatarPeriodoMovimentoTexto(dataInicio, dataFim))}
+            </div>
             <div style="display: flex; flex-wrap: wrap; gap: 15px; margin-bottom: 20px;">
                 <div style="flex:1; min-width:150px; background: #d4edda; padding: 15px; border-radius: 8px; text-align: center;">
                     <strong>Total Entradas (Compras)</strong>
                     <div style="font-size: 20px; color: #155724;">R$ ${totalEntradas.toFixed(2)}</div>
                 </div>
                 <div style="flex:1; min-width:150px; background: #f8d7da; padding: 15px; border-radius: 8px; text-align: center;">
-                    <strong>Faturamento do Dia (Líquido)</strong>
+                    <strong>Faturamento ${rotuloPeriodo} (Líquido)</strong>
                     <div style="font-size: 20px; color: #721c24;">R$ ${totalFaturamentoDia.toFixed(2)}</div>
                 </div>
                 <div style="flex:1; min-width:150px; background: ${saldo >= 0 ? '#cce5ff' : '#f8d7da'}; padding: 15px; border-radius: 8px; text-align: center;">
-                    <strong>Saldo do Dia</strong>
+                    <strong>Saldo ${rotuloPeriodo}</strong>
                     <div style="font-size: 20px; color: ${saldo >= 0 ? '#004085' : '#721c24'};">R$ ${saldo.toFixed(2)}</div>
                 </div>
             </div>
             
-            <h4>Entradas do Dia (Fornecedores)</h4>
+            <h4>Entradas ${rotuloPeriodo} (Fornecedores)</h4>
             <table class="table-relatorio">
                 <thead>
-                    <tr><th>N°</th><th>Fornecedor</th><th>Total</th><th>Observação</th></tr>
+                    <tr><th>N°</th><th>Data</th><th>Fornecedor</th><th>Total</th><th>Observação</th></tr>
                 </thead>
                 <tbody>
                     ${entradas.length > 0 ? entradas.map(e => `
                         <tr>
-                            <td>#${e.id}</td>
-                            <td>${e.clientes?.nome || '-'}</td>
+                            <td>#${Number(e.id)}</td>
+                            <td>${escapeHtml(formatarDataISO(e.data) || '-')}</td>
+                            <td>${escapeHtml(e.clientes?.nome || '-')}</td>
                             <td>R$ ${(Number(e.total) || 0).toFixed(2)}</td>
-                            <td>${e.observacao || '-'}</td>
+                            <td>${escapeHtml(e.observacao || '-')}</td>
                         </tr>
-                    `).join('') : '<tr><td colspan="4">Nenhuma entrada no dia</td></tr>'}
+                    `).join('') : `<tr><td colspan="5">Nenhuma entrada ${ehMesmoDia ? 'no dia' : 'no período'}</td></tr>`}
                     <tr class="total-row">
-                        <td colspan="2"><strong>Total</strong></td>
+                        <td colspan="3"><strong>Total</strong></td>
                         <td><strong>R$ ${totalEntradas.toFixed(2)}</strong></td>
                         <td></td>
                     </tr>
                 </tbody>
             </table>
             
-            <h4 style="margin-top: 20px;">Saídas / Vendas do Dia</h4>
+            <h4 style="margin-top: 20px;">Saídas / Vendas ${rotuloPeriodo}</h4>
             <table class="table-relatorio">
                 <thead>
-                    <tr><th>N°</th><th>Cliente</th><th>Total</th><th>Forma Pagamento</th></tr>
+                    <tr><th>N°</th><th>Data</th><th>Cliente</th><th>Total</th><th>Forma Pagamento</th><th class="no-print" style="width: 210px;">Ações</th></tr>
                 </thead>
                 <tbody>
                     ${saidas.length > 0 ? saidas.map(s => {
@@ -535,40 +588,50 @@ async function carregarMovimentoDiario() {
                             ? `<span style="color: #dc2626; font-weight: 700;">- R$ ${Math.abs(Number(s.total)).toFixed(2)}</span> <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-left: 4px; font-weight: 600;">🔄 Devolução</span>`
                             : `R$ ${(Number(s.total) || 0).toFixed(2)}`;
                         const badgeFiado = isFiado ? ` <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;">(A Receber - Fiado)</span>` : '';
+                        const nomeCliente = s.clientes?.nome || s.cliente_nome || (isDevolucao ? 'Devolução de Venda' : '-');
                         return `
                         <tr>
-                            <td>#${s.id}</td>
-                            <td>${s.clientes?.nome || (isDevolucao ? 'Devolução de Venda' : '-')}</td>
+                            <td>#${Number(s.id)}</td>
+                            <td>${escapeHtml(formatarDataISO(s.data) || '-')}</td>
+                            <td>${escapeHtml(nomeCliente)}</td>
                             <td>${valorFmt}</td>
-                            <td>${s.forma_pagamento || '-'}${badgeFiado}</td>
+                            <td>${escapeHtml(s.forma_pagamento || '-')}${badgeFiado}</td>
+                            <td class="no-print">
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <button type="button" class="btn-acao-relatorio" onclick="verVendaMovimento(${Number(s.id)})" title="Visualizar detalhes da venda">👁️ Ver Venda</button>
+                                    <button type="button" class="btn-acao-relatorio btn-acao-comprovante" onclick="abrirComprovanteMovimento(${Number(s.id)})" title="Abrir comprovante para reimpressão">🧾 Comprovante</button>
+                                </div>
+                            </td>
                         </tr>`;
-                    }).join('') : '<tr><td colspan="4">Nenhuma saída no dia</td></tr>'}
+                    }).join('') : `<tr><td colspan="6">Nenhuma saída ${ehMesmoDia ? 'no dia' : 'no período'}</td></tr>`}
                     <tr class="total-row">
-                        <td colspan="2"><strong>Vendas Diretas Faturadas</strong></td>
+                        <td colspan="3"><strong>Vendas Diretas Faturadas</strong></td>
                         <td><strong>R$ ${totalSaidasDiretas.toFixed(2)}</strong></td>
                         <td></td>
+                        <td class="no-print"></td>
                     </tr>
                 </tbody>
             </table>
 
             ${fiadoPags.length > 0 ? `
-            <h4 style="margin-top: 20px;">Recebimentos / Baixas de Fiado no Dia</h4>
+            <h4 style="margin-top: 20px;">Recebimentos / Baixas de Fiado ${rotuloPeriodo}</h4>
             <table class="table-relatorio">
                 <thead>
-                    <tr><th>N°</th><th>Cliente</th><th>Valor Recebido</th><th>Forma Pagamento</th><th>Operação</th></tr>
+                    <tr><th>N°</th><th>Data</th><th>Cliente</th><th>Valor Recebido</th><th>Forma Pagamento</th><th>Operação</th></tr>
                 </thead>
                 <tbody>
                     ${fiadoPags.map(p => `
                         <tr>
-                            <td>#${p.id}</td>
-                            <td>${p.clientes?.nome || p.cliente_nome || '-'}</td>
+                            <td>#${Number(p.id)}</td>
+                            <td>${escapeHtml(formatarDataISO(p.data_pagamento) || '-')}</td>
+                            <td>${escapeHtml(p.clientes?.nome || p.cliente_nome || '-')}</td>
                             <td style="color: #059669; font-weight: 700;">+ R$ ${(Number(p.valor_pago) || 0).toFixed(2)}</td>
-                            <td>${p.forma_pagamento || 'Dinheiro'}</td>
+                            <td>${escapeHtml(p.forma_pagamento || 'Dinheiro')}</td>
                             <td><span style="background: #d1fae5; color: #065f46; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;">${p.tipo_operacao === 'pagamento_inicial' ? 'Entrada' : (p.tipo_operacao === 'pagamento_final' ? 'Quitação' : 'Amortização')}</span></td>
                         </tr>
                     `).join('')}
                     <tr class="total-row">
-                        <td colspan="2"><strong>Total Recebido em Fiado</strong></td>
+                        <td colspan="3"><strong>Total Recebido em Fiado</strong></td>
                         <td style="color: #059669;"><strong>R$ ${totalBaixasFiado.toFixed(2)}</strong></td>
                         <td colspan="2"></td>
                     </tr>
@@ -590,6 +653,172 @@ async function carregarMovimentoDiario() {
         console.error('Erro ao carregar movimento diário:', error);
         document.getElementById('movimentoContainer').innerHTML = '<div style="text-align: center; padding: 20px; color: red;">Erro ao carregar dados</div>';
         dadosCarregados.movimento = false;
+    }
+}
+
+let vendaSelecionadaMovimentoId = null;
+
+function configurarModalDetalhesVendaRelatorio() {
+    const modal = document.getElementById('modalDetalhesVendaRelatorio');
+    if (!modal || modal.dataset.bound) return;
+    modal.dataset.bound = '1';
+
+    const fechar = () => { modal.style.display = 'none'; };
+    modal.querySelector('.close-detalhes-venda')?.addEventListener('click', fechar);
+    document.getElementById('btnFecharDetalhesVendaRelatorio')?.addEventListener('click', fechar);
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) fechar();
+    });
+    document.getElementById('btnAbrirComprovanteDetalhesVenda')?.addEventListener('click', async () => {
+        if (!vendaSelecionadaMovimentoId) return;
+        const id = vendaSelecionadaMovimentoId;
+        fechar();
+        await abrirComprovanteMovimento(id);
+    });
+}
+
+async function verVendaMovimento(vendaId) {
+    try {
+        if (!window.AionComprovanteVenda) {
+            throw new Error('Módulo de comprovante não carregado.');
+        }
+        configurarModalDetalhesVendaRelatorio();
+        vendaSelecionadaMovimentoId = vendaId;
+
+        const modal = document.getElementById('modalDetalhesVendaRelatorio');
+        const body = document.getElementById('detalhesVendaRelatorioBody');
+        const titulo = document.getElementById('tituloDetalhesVendaRelatorio');
+        if (titulo) titulo.textContent = `👁️ Detalhes da Venda #${vendaId}`;
+        if (body) body.innerHTML = '<div style="text-align:center; padding:24px;">Carregando dados da venda...</div>';
+        if (modal) modal.style.display = 'flex';
+
+        const { venda, itens, cliente, contaReceber } = await window.AionComprovanteVenda.carregarDetalhesVenda(supabaseClient, vendaId);
+        const fmtMoeda = window.AionComprovanteVenda.formatarMoedaComprovante;
+        const fmtData = window.AionComprovanteVenda.formatarDataComprovante;
+
+        const isDevolucao = Number(venda?.total) < 0;
+        const originalSubtotal = (itens || []).reduce((s, i) => s + (Math.abs(i.quantidade) * (i.valor_unitario || 0)), 0);
+        const descontoProdutos = (itens || []).reduce((s, i) => s + ((Math.abs(i.quantidade) * (i.valor_unitario || 0)) - Math.abs(i.subtotal || 0)), 0);
+        const descontoVenda = Number(venda?.desconto) || 0;
+        const totalVenda = Number(venda?.total) || 0;
+        const nomeCliente = venda?.cliente_nome || cliente?.nome || 'Consumidor Final (Sem identificação)';
+        const cpfCliente = venda?.cliente_cpf || cliente?.cpf_cnpj || '';
+        const telCliente = cliente?.telefone || '';
+
+        if (titulo) {
+            titulo.textContent = isDevolucao
+                ? `🔄 Estorno / Devolução #${venda?.id || vendaId}`
+                : `👁️ Detalhes da Venda #${venda?.id || vendaId}`;
+        }
+
+        if (body) {
+            body.innerHTML = `
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px; margin-bottom:14px;">
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px;">
+                        <div style="font-size:11px; color:#64748b; font-weight:700; text-transform:uppercase;">Data / Hora</div>
+                        <div style="font-size:14px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(fmtData(venda?.data))}${venda?.hora ? ' - ' + escapeHtml(venda.hora) : ''}</div>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px;">
+                        <div style="font-size:11px; color:#64748b; font-weight:700; text-transform:uppercase;">Operador / Vendedor</div>
+                        <div style="font-size:14px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(venda?.usuarios?.nome || '-')}</div>
+                    </div>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px;">
+                        <div style="font-size:11px; color:#64748b; font-weight:700; text-transform:uppercase;">Pagamento</div>
+                        <div style="font-size:14px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(venda?.forma_pagamento || '-')}</div>
+                    </div>
+                </div>
+
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; margin-bottom:14px; font-size:13px;">
+                    <div style="font-weight:700; color:#1e293b; margin-bottom:4px;">👤 Cliente</div>
+                    <div><strong>Nome:</strong> ${escapeHtml(nomeCliente)}</div>
+                    ${cpfCliente ? `<div><strong>CPF/CNPJ:</strong> ${escapeHtml(cpfCliente)}</div>` : ''}
+                    ${telCliente ? `<div><strong>Telefone:</strong> ${escapeHtml(telCliente)}</div>` : ''}
+                    ${venda?.observacao ? `<div style="margin-top:6px;"><strong>Observação:</strong> ${escapeHtml(venda.observacao)}</div>` : ''}
+                </div>
+
+                <h4 style="margin:0 0 8px 0; font-size:14px; color:#0f172a;">📦 Itens da Venda</h4>
+                <table class="table-relatorio" style="margin-bottom:14px;">
+                    <thead>
+                        <tr>
+                            <th>Código</th>
+                            <th>Produto</th>
+                            <th>Qtd.</th>
+                            <th>Unitário</th>
+                            <th>Subtotal</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${(itens && itens.length > 0) ? itens.map(item => {
+                            const isManualOuMesa = item.produtos?.codigo === 'REST-MESA' || item.codigo === 'REST-MESA' || item.codigo === 'MANUAL';
+                            const nomeItem = (isManualOuMesa && (item.serial || item.nome))
+                                ? (item.serial || item.nome)
+                                : (item.produtos?.nome || item.nome || item.serial || 'Produto');
+                            const codigoItem = isManualOuMesa ? (item.produtos?.codigo || 'SERV') : (item.produtos?.codigo || item.produto_id || '-');
+                            const numSerieImei = item.numero_serie || (!isManualOuMesa ? item.serial : null) || item.imei;
+                            const descItem = (Math.abs(item.quantidade) * (item.valor_unitario || 0)) - Math.abs(item.subtotal || 0);
+                            return `
+                                <tr>
+                                    <td>${escapeHtml(codigoItem)}</td>
+                                    <td>
+                                        <strong>${escapeHtml(nomeItem)}</strong>
+                                        ${numSerieImei ? `<div style="font-size:11px; color:#475569;">IMEI/Série: ${escapeHtml(numSerieImei)}</div>` : ''}
+                                        ${descItem > 0 ? `<div style="font-size:11px; color:#dc2626;">Desconto: - ${fmtMoeda(descItem)}</div>` : ''}
+                                    </td>
+                                    <td>${Math.abs(item.quantidade)}</td>
+                                    <td>${fmtMoeda(item.valor_unitario)}</td>
+                                    <td><strong>${isDevolucao ? '-' : ''}${fmtMoeda(Math.abs(item.subtotal || 0))}</strong></td>
+                                </tr>
+                            `;
+                        }).join('') : '<tr><td colspan="5">Nenhum item encontrado</td></tr>'}
+                    </tbody>
+                </table>
+
+                <div style="background:#f1f5f9; border-radius:8px; padding:12px; font-size:13px;">
+                    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                        <span>Subtotal dos Itens:</span>
+                        <strong>${fmtMoeda(originalSubtotal)}</strong>
+                    </div>
+                    ${descontoProdutos > 0 ? `
+                    <div style="display:flex; justify-content:space-between; margin-bottom:4px; color:#dc2626;">
+                        <span>(-) Desconto nos Produtos:</span>
+                        <strong>- ${fmtMoeda(descontoProdutos)}</strong>
+                    </div>` : ''}
+                    ${descontoVenda > 0 ? `
+                    <div style="display:flex; justify-content:space-between; margin-bottom:4px; color:#dc2626;">
+                        <span>(-) Desconto na Venda:</span>
+                        <strong>- ${fmtMoeda(descontoVenda)}</strong>
+                    </div>` : ''}
+                    <div style="display:flex; justify-content:space-between; padding-top:6px; border-top:1px solid #cbd5e1; font-size:16px; font-weight:800; color:${isDevolucao ? '#dc2626' : '#0f172a'};">
+                        <span>${isDevolucao ? 'VALOR ESTORNADO:' : 'TOTAL DA VENDA:'}</span>
+                        <span>${isDevolucao ? `- ${fmtMoeda(Math.abs(totalVenda))}` : fmtMoeda(totalVenda)}</span>
+                    </div>
+                    ${contaReceber ? `
+                    <div style="margin-top:8px; padding-top:8px; border-top:1px dashed #b45309; font-size:12px; color:#92400e;">
+                        <strong>📋 DAV Fiado:</strong> ${escapeHtml(contaReceber.numero_documento || `DAV-${vendaId}`)} |
+                        Pago: ${fmtMoeda(contaReceber.valor_pago)} |
+                        Saldo Restante: <strong>${fmtMoeda(contaReceber.saldo_devedor)}</strong>
+                    </div>` : ''}
+                </div>
+            `;
+        }
+    } catch (error) {
+        console.error('Erro ao carregar detalhes da venda:', error);
+        mostrarNotificacao('Erro ao carregar detalhes da venda: ' + error.message, 'error');
+    }
+}
+
+async function abrirComprovanteMovimento(vendaId) {
+    try {
+        if (!window.AionComprovanteVenda) {
+            throw new Error('Módulo de comprovante não carregado.');
+        }
+        await window.AionComprovanteVenda.abrirComprovanteVenda({
+            supabaseClient,
+            vendaId
+        });
+    } catch (error) {
+        console.error('Erro ao abrir comprovante da venda:', error);
+        mostrarNotificacao('Erro ao abrir comprovante: ' + error.message, 'error');
     }
 }
 
@@ -2814,31 +3043,45 @@ function exportarExcel(tipo) {
                 return;
             }
             const mov = dadosExportacao.movimento;
+            const periodoLabel = formatarPeriodoMovimentoTexto(mov.dataInicio || mov.data, mov.dataFim || mov.data);
             dados = [
                 ['RELATÓRIO DE MOVIMENTO DIÁRIO'],
-                [`Data: ${mov.data}`],
+                [periodoLabel],
                 [''],
-                ['ENTRADAS DO DIA'],
-                ['Nº', 'Fornecedor', 'Total', 'Observação']
+                ['ENTRADAS'],
+                ['Nº', 'Data', 'Fornecedor', 'Total', 'Observação']
             ];
             mov.entradas.forEach(e => {
-                dados.push([`#${e.id}`, e.clientes?.nome || '-', `R$ ${(e.total || 0).toFixed(2)}`, e.observacao || '-']);
+                dados.push([`#${e.id}`, formatarDataISO(e.data) || '-', e.clientes?.nome || '-', `R$ ${(Number(e.total) || 0).toFixed(2)}`, e.observacao || '-']);
             });
-            const totalEntradas = mov.entradas.reduce((sum, e) => sum + (e.total || 0), 0);
-            dados.push(['Total', '', `R$ ${totalEntradas.toFixed(2)}`, '']);
+            const totalEntradas = mov.entradas.reduce((sum, e) => sum + (Number(e.total) || 0), 0);
+            dados.push(['Total', '', '', `R$ ${totalEntradas.toFixed(2)}`, '']);
             dados.push(['']);
-            dados.push(['SAÍDAS DO DIA']);
-            dados.push(['Nº', 'Cliente', 'Total', 'Forma Pagamento']);
+            dados.push(['SAÍDAS / VENDAS']);
+            dados.push(['Nº', 'Data', 'Cliente', 'Total', 'Forma Pagamento']);
             mov.saidas.forEach(s => {
-                dados.push([`#${s.id}`, s.clientes?.nome || '-', `R$ ${(s.total || 0).toFixed(2)}`, s.forma_pagamento || '-']);
+                dados.push([`#${s.id}`, formatarDataISO(s.data) || '-', s.clientes?.nome || s.cliente_nome || '-', `R$ ${(Number(s.total) || 0).toFixed(2)}`, s.forma_pagamento || '-']);
             });
-            const totalSaidas = mov.saidas.reduce((sum, s) => sum + (s.total || 0), 0);
-            dados.push(['Total', '', `R$ ${totalSaidas.toFixed(2)}`, '']);
+            const totalSaidasDiretas = mov.saidas
+                .filter(s => !ehVendaFiado(s.forma_pagamento))
+                .reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+            const totalBaixasFiado = (mov.fiadoPags || []).reduce((sum, p) => sum + (Number(p.valor_pago) || 0), 0);
+            const faturamentoLiquido = totalSaidasDiretas + totalBaixasFiado;
+            dados.push(['Vendas Diretas Faturadas', '', '', `R$ ${totalSaidasDiretas.toFixed(2)}`, '']);
+            if (mov.fiadoPags && mov.fiadoPags.length > 0) {
+                dados.push(['']);
+                dados.push(['RECEBIMENTOS / BAIXAS DE FIADO']);
+                dados.push(['Nº', 'Data', 'Cliente', 'Valor Recebido', 'Forma Pagamento']);
+                mov.fiadoPags.forEach(p => {
+                    dados.push([`#${p.id}`, formatarDataISO(p.data_pagamento) || '-', p.clientes?.nome || p.cliente_nome || '-', `R$ ${(Number(p.valor_pago) || 0).toFixed(2)}`, p.forma_pagamento || 'Dinheiro']);
+                });
+                dados.push(['Total Recebido em Fiado', '', '', `R$ ${totalBaixasFiado.toFixed(2)}`, '']);
+            }
             dados.push(['']);
             dados.push(['RESUMO']);
-            dados.push(['Total Entradas', `R$ ${totalEntradas.toFixed(2)}`]);
-            dados.push(['Total Saídas', `R$ ${totalSaidas.toFixed(2)}`]);
-            dados.push(['Saldo', `R$ ${(totalEntradas - totalSaidas).toFixed(2)}`]);
+            dados.push(['Total Entradas (Compras)', `R$ ${totalEntradas.toFixed(2)}`]);
+            dados.push(['Faturamento Líquido', `R$ ${faturamentoLiquido.toFixed(2)}`]);
+            dados.push(['Saldo do Período', `R$ ${(faturamentoLiquido - totalEntradas).toFixed(2)}`]);
             nomeArquivo = `movimento_diario_${mov.data}`;
             break;
             
@@ -3107,7 +3350,7 @@ function exportarPDF(tipo) {
             }
             container = document.getElementById('movimentoContainer');
             titulo = 'Relatório de Movimento Diário';
-            subtitulo = `Data: ${dadosExportacao.movimento?.data || ''}`;
+            subtitulo = formatarPeriodoMovimentoTexto(dadosExportacao.movimento?.dataInicio || dadosExportacao.movimento?.data, dadosExportacao.movimento?.dataFim || dadosExportacao.movimento?.data);
             break;
 
         case 'faturamento':
@@ -3508,6 +3751,8 @@ document.head.appendChild(styleAnimations);
 // Exportar funções para uso global
 window.abrirAba = abrirAba;
 window.carregarMovimentoDiario = carregarMovimentoDiario;
+window.verVendaMovimento = verVendaMovimento;
+window.abrirComprovanteMovimento = abrirComprovanteMovimento;
 window.carregarFaturamento = carregarFaturamento;
 window.carregarVendasProduto = carregarVendasProduto;
 window.carregarRelatorioLucro = carregarRelatorioLucro;

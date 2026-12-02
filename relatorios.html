@@ -285,9 +285,41 @@
         }
 
         @media print {
-            .btn-export, .btn-pdf, .btn-excel, .filtros-relatorio {
+            .btn-export, .btn-pdf, .btn-excel, .filtros-relatorio, .no-print {
                 display: none !important;
             }
+        }
+
+        .btn-acao-relatorio {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 5px 10px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            background: #f8fafc;
+            color: #1e293b;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+        }
+
+        .btn-acao-relatorio:hover {
+            background: #e2e8f0;
+            border-color: #94a3b8;
+        }
+
+        .btn-acao-comprovante {
+            background: #0d1728;
+            color: #ffffff;
+            border-color: #0d1728;
+        }
+
+        .btn-acao-comprovante:hover {
+            background: #eb5e28;
+            border-color: #eb5e28;
         }
 
         /* ── Responsividade Relatórios & BI ── */
@@ -532,14 +564,17 @@
                             <h2>📊 Movimento Diário <span class="ajuda-btn" data-help-id="movimento_diario" title="Ajuda sobre Movimento Diário">ℹ️</span></h2>
                             <div class="filtros-relatorio">
                                 <select id="filtroUsuarioMovimento" style="display:none; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px;"></select>
-                                <input type="date" id="movimentoData">
+                                <label for="movimentoDataInicio" style="font-size: 12px; font-weight: 600; color: var(--gray);">De:</label>
+                                <input type="date" id="movimentoDataInicio" title="Data inicial">
+                                <label for="movimentoDataFim" style="font-size: 12px; font-weight: 600; color: var(--gray);">Até:</label>
+                                <input type="date" id="movimentoDataFim" title="Data final">
                                 <button class="btn-primary" onclick="carregarMovimentoDiario()">Filtrar</button>
                                 <button class="btn-excel" onclick="exportarExcel('movimento')">📊 Excel</button>
                                 <button class="btn-pdf" onclick="exportarPDF('movimento')">📄 PDF</button>
                             </div>
                         </div>
                         <div id="movimentoContainer">
-                            <div style="text-align: center; padding: 20px;">Selecione uma data para visualizar</div>
+                            <div style="text-align: center; padding: 20px;">Selecione um período para visualizar</div>
                         </div>
                     </div>
                 </div>
@@ -945,13 +980,29 @@
         </main>
     </div>
 
+    <!-- Modal: Detalhes da Venda (Movimento Diário) -->
+    <div id="modalDetalhesVendaRelatorio" class="modal">
+        <div class="modal-content" style="max-width: 760px;">
+            <div class="modal-header">
+                <h2 id="tituloDetalhesVendaRelatorio">👁️ Detalhes da Venda</h2>
+                <span class="close-detalhes-venda" style="cursor:pointer; font-size:24px;">&times;</span>
+            </div>
+            <div class="modal-body" id="detalhesVendaRelatorioBody" style="max-height: 70vh; overflow-y: auto;"></div>
+            <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <button type="button" class="btn-warning" id="btnFecharDetalhesVendaRelatorio" style="padding:9px 16px; border:none; border-radius:6px; cursor:pointer; font-weight:600; background:#e2e8f0; color:#1e293b;">Fechar</button>
+                <button type="button" class="btn-primary" id="btnAbrirComprovanteDetalhesVenda" style="padding:9px 18px; border:none; border-radius:6px; cursor:pointer; font-weight:700;">🧾 Abrir Comprovante / Reimprimir</button>
+            </div>
+        </div>
+    </div>
+
     <script src="js/security.js?v=2.2.0"></script>
     <script src="js/config.js?v=2.2.0"></script>
-    <script src="js/auth-check.js?v=2.2.0"></script>
+    <script src="js/auth-check.js?v=2.2.1"></script>
     <script src="js/export-helper.js?v=2.2.0"></script>
     <script src="js/fechamento-relatorio.js?v=2.2.0"></script>
     <script src="js/promocoes.js?v=2.2.0"></script>
-    <script src="js/relatorios.js?v=2.2.0"></script>
+    <script src="js/comprovante-venda.js?v=2.2.2"></script>
+    <script src="js/relatorios.js?v=2.2.1"></script>
     <script src="js/ajuda.js?v=2.2.0"></script>
     <script src="js/active-nav.js?v=2.2.0"></script>
 </body>

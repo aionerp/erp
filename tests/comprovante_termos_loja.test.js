@@ -3,8 +3,10 @@ const assert = require('node:assert');
 const {
     escapeHtmlComprovante,
     resolverConfigLojaComprovante,
-    renderizarTermosComprovanteHtml
-} = require('../js/saidas');
+    renderizarTermosComprovanteHtml,
+    buildComprovanteVendaHtml
+} = require('../js/comprovante-venda');
+const saidasExports = require('../js/saidas');
 
 test('Comprovante de Venda - Termos de Garantia e Política de Trocas por Loja', async (t) => {
     await t.test('Não deve exibir texto fixo da Original Eletrônicos quando termos estiverem vazios ou nulos', () => {
@@ -114,5 +116,48 @@ test('Comprovante de Venda - Termos de Garantia e Política de Trocas por Loja',
     await t.test('escapeHtmlComprovante lida com valores nulos e indefinidos', () => {
         assert.strictEqual(escapeHtmlComprovante(null), '');
         assert.strictEqual(escapeHtmlComprovante(undefined), '');
+    });
+
+    await t.test('buildComprovanteVendaHtml gera comprovante completo com os dados e termos exclusivos da loja', () => {
+        const html = buildComprovanteVendaHtml({
+            vendaId: 42,
+            venda: {
+                id: 42,
+                data: '2026-12-02',
+                hora: '10:15:00',
+                total: 150,
+                desconto: 0,
+                forma_pagamento: 'Pix',
+                cliente_nome: 'João da Moto',
+                usuarios: { nome: 'VENDEDOR 1' }
+            },
+            itens: [
+                {
+                    produto_id: 9,
+                    quantidade: 1,
+                    valor_unitario: 150,
+                    subtotal: 150,
+                    produtos: { codigo: 'PEC-09', nome: 'Capacete Esportivo' }
+                }
+            ],
+            loja: {
+                nome_fantasia: 'MarceloMotos',
+                endereco: 'Av. Principal, 100',
+                telefone: '(11) 98888-7777',
+                cnpj: '37.725.245/0001-96',
+                termo_garantia: 'Obrigado pela preferencia!',
+                termo_troca: 'Trocas em até 7 dias com embalagem.'
+            },
+            usuarioAtual: { nome: 'VENDEDOR 1', loja_nome: 'MarceloMotos' }
+        });
+
+        assert.ok(html.includes('MarceloMotos'));
+        assert.ok(html.includes('PEDIDO NÚMERO: 42'));
+        assert.ok(html.includes('Capacete Esportivo'));
+        assert.ok(html.includes('Obrigado pela preferencia!'));
+        assert.ok(html.includes('Trocas em até 7 dias com embalagem.'));
+        assert.strictEqual(html.includes('SANSUNG'), false);
+        assert.strictEqual(html.includes('XIONI'), false);
+        assert.strictEqual(typeof saidasExports.renderizarTermosComprovanteHtml, 'function');
     });
 });
